@@ -645,6 +645,7 @@ code{background:var(--surface2);padding:1px 5px;border-radius:5px;font-size:12px
 .laundrybtn{width:100%;margin:2px 0 8px;text-align:left}
 .list.laundry li{grid-template-columns:52px 1fr auto;align-items:center}
 .list.laundry .thumb{width:52px;border-radius:8px}
+.list.laundry .ledit{padding:3px 12px;font-size:13px;flex:none}
 .list.laundry select.lloc{width:auto;max-width:100%;margin-top:4px;padding:3px 6px;font-size:13px}
 .verdict{display:flex;flex-direction:column;align-items:flex-end;text-align:right;max-width:120px;border-radius:10px;padding:6px 9px;font-size:12px;line-height:1.25}
 .verdict b{font-size:14px}

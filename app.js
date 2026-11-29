@@ -1,7 +1,7 @@
 /* Rotation — offline wardrobe and wear tracker. All data lives in this browser (IndexedDB),
    with optional backup to the user's own Google Drive. */
 'use strict';
-const VERSION = 70; // shown in the header; bump with CACHE in sw.js
+const VERSION = 71; // shown in the header; bump with CACHE in sw.js
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -887,7 +887,7 @@ function renderCloset() {
   $('#cfit', v).onchange = e => { closet.fit = e.target.value; draw(); };
   $('#cphoto', v).onchange = e => { closet.photo = e.target.value; draw(); };
   $('#cdays', v).onchange = async e => { const n = Math.max(1, parseInt(e.target.value) || 30); S.settings.recentDays = n; await save(); renderCloset(); };
-  $('[data-a=laundry]', v).onclick = openLaundry;
+  $('[data-a=laundry]', v).onclick = () => openLaundry();
   $('[data-a=select]', v).onclick = () => { closet.sel = closet.sel ? null : new Set(); renderCloset(); };
   if (!closet.sel) $('[data-a=add]', v).onclick = () => openEditor(null, { typeId: closet.chip.startsWith('t:') ? closet.chip.slice(2) : null });
   draw();
@@ -934,9 +934,9 @@ function laundryVerdict(it) {
     return { cls: 'drawer', text: 'Drawer', sub: left <= 1 ? 'last wear before it rests' : `${st.cycleWears} of ${num(st.lim.wears)} wears this cycle` }; }
   return { cls: 'drawer', text: 'Drawer', sub: 'no wear limit' };
 }
-function openLaundry() {
+function openLaundry(startQ = '') {
   openModal(`${head('Laundry check')}
-    <input type="search" id="lq" placeholder="Search name, brand, tag" enterkeyhint="search">
+    <input type="search" id="lq" placeholder="Search name, brand, tag" enterkeyhint="search" value="${esc(startQ)}">
     <div class="muted small" id="lnote" style="margin:8px 2px"></div>
     <ul class="list laundry" id="llist"></ul>`, sh => {
     const draw = () => {
@@ -946,8 +946,10 @@ function openLaundry() {
       $('#lnote', sh).textContent = q ? `${items.length} match${items.length === 1 ? '' : 'es'}` : 'Worn in the last two weeks, newest first. Search for anything else.';
       $('#llist', sh).innerHTML = items.slice(0, 60).map(i => { const v = laundryVerdict(i);
         return `<li data-lid="${i.id}">${thumb(i)}<div class="grow"><div>${esc(i.name)}</div><div class="muted small">${esc([typeName(i.typeId), stats(i).last ? 'worn ' + prettyDate(stats(i).last).replace(/, \d{4}$/, '') : ''].filter(Boolean).join(' · '))}</div>
-          <select class="lloc" data-lloc="${i.id}" aria-label="Kept at">${locOptions(i.location).replace('>Not set<', '>Kept at: not set<')}</select></div>
+          <div class="row" style="gap:6px;flex-wrap:nowrap;margin-top:4px"><select class="lloc" data-lloc="${i.id}" aria-label="Kept at" style="margin:0">${locOptions(i.location).replace('>Not set<', '>Kept at: not set<')}</select><button class="ghost ledit" data-ledit="${i.id}" type="button">Edit</button></div></div>
           <div class="verdict ${v.cls}"><b>${v.text}</b><span>${esc(v.sub)}</span></div></li>`; }).join('') || '<li class="muted small">Nothing found.</li>';
+      // Edit opens the item editor; saving or closing it comes back here with the same search
+      $$('[data-ledit]', sh).forEach(b => b.onclick = () => { const q = $('#lq', sh).value; openEditor(itemById(b.dataset.ledit), { onSave: () => openLaundry(q), onClose: () => openLaundry(q) }); });
       $$('[data-lloc]', sh).forEach(sel => wireLocSelect(sel, async val => { const it = itemById(sel.dataset.lloc); it.location = val; await save('items'); toast(val ? `${it.name}: kept at ${locName(val)}` : 'Location cleared'); }));
     };
     $('#lq', sh).oninput = draw; draw();
@@ -1014,7 +1016,7 @@ function openDetail(id, range = { from: '', to: '' }) {
 }
 
 /* item editor */
-function openEditor(item, { typeId = null, onSave } = {}) {
+function openEditor(item, { typeId = null, onSave, onClose } = {}) {
   const isNew = !item;
   const startType = typeId || S.types[0]?.id;
   const it = item ? { ...item } : { id: uid(), name: '', typeId: startType, brands: [], store: '', size: sizeFor(startType), colors: [], location: S.settings.logLocation || '', tags: [], materials: [], madeIn: [], link: '', price: '', fullPrice: '', purchaseDate: '', estWears: '', limit: null, notes: '', retired: false, photo: null, tryOns: [], created: Date.now() };
@@ -1052,7 +1054,9 @@ function openEditor(item, { typeId = null, onSave } = {}) {
     </div>
     <p class="help">Estimated wears count toward total wears${S.settings.cpwIncludesEstimate ? ' and cost per wear' : ''}. They never change your tracked history, recent-day counts or wear limits.</p>
     <div class="row end sheetbar">${isNew ? '' : '<button class="danger" data-a="del" type="button">Delete</button>'}<button class="ghost" data-x type="button">Cancel</button><button class="primary" data-a="save" type="button">Save</button></div>`, sh => {
-    $$('[data-x]', sh).forEach(b => b.onclick = closeModal);
+    const shut = () => { closeModal(); onClose && onClose(); };
+    $$('[data-x]', sh).forEach(b => b.onclick = shut);
+    if (onClose) $('#modal').onclick = e => { if (e.target === $('#modal')) shut(); };
     const typeSel = $('#fType', sh), sizeIn = $('#fSize', sh), nameIn = $('#fName', sh);
     const cols = tagField($('#fColors', sh), it.colors || [], { field: 'colors', extra: allColours(), noun: 'colour' });
     const field = f => S.items.map(i => (i[f] || '').trim());
