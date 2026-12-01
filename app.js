@@ -1,7 +1,7 @@
 /* Rotation — offline wardrobe and wear tracker. All data lives in this browser (IndexedDB),
    with optional backup to the user's own Google Drive. */
 'use strict';
-const VERSION = 71; // shown in the header; bump with CACHE in sw.js
+const VERSION = 72; // shown in the header; bump with CACHE in sw.js
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -673,10 +673,10 @@ function renderLog() {
   $('#tpl', v).onchange = e => { const keepEdit = dr.editingId; logState.draft = newDraft(e.target.value); logState.draft.editingId = keepEdit; renderLog(); };
   $$('[data-slot]', v).forEach(b => b.onclick = () => {
     const s = dr.slots[b.dataset.slot];
-    pick({ typeId: s.typeId, title: 'Choose ' + slotName(s.typeId).toLowerCase(), current: s.itemId, date: d }, id => { s.itemId = id; renderLog(); });
+    pick({ typeId: s.typeId, title: 'Choose ' + slotName(s.typeId).toLowerCase(), current: s.itemId, date: d, withIds: chosen.filter(x => x !== s.itemId), skipId: dr.editingId }, id => { s.itemId = id; renderLog(); });
   });
   $$('[data-extra]', v).forEach(b => b.onclick = () => { dr.extra.splice(Number(b.dataset.extra), 1); renderLog(); toast('Removed from outfit'); });
-  $('[data-a=addextra]', v).onclick = () => pick({ typeId: null, title: 'Add an item', date: d }, id => { if (id && !chosen.includes(id)) dr.extra.push(id); renderLog(); });
+  $('[data-a=addextra]', v).onclick = () => pick({ typeId: null, title: 'Add an item', date: d, withIds: chosen, skipId: dr.editingId }, id => { if (id && !chosen.includes(id)) dr.extra.push(id); renderLog(); });
   const ce = $('[data-a=canceledit]', v); if (ce) ce.onclick = () => { logState.draft = newDraft(); renderLog(); };
   $('[data-a=saveentry]', v).onclick = async () => {
     const ids = [...new Set([...dr.slots.map(s => s.itemId), ...dr.extra].filter(Boolean))];
@@ -730,7 +730,7 @@ function chooseCover(date) {
 
 /* item picker (used by the outfit builder) */
 const PICK_SORTS = [['least', 'Longest since worn'], ['close', 'Closest to resting'], ['recent', 'Recently worn'], ['most', 'Most worn'], ['shuffle', 'Shuffle']];
-function pick({ typeId, title, current, date }, cb) {
+function pick({ typeId, title, current, date, withIds = [], skipId = null }, cb) {
   let showAll = false, q = '', typeFilter = typeId, loc = S.settings.logLocation || '', sort = S.settings.pickSort || 'least';
   const shuffle = new Map(S.items.map(i => [i.id, Math.random()])), on = date || today();
   openModal(`${head(title)}
@@ -759,10 +759,18 @@ function pick({ typeId, title, current, date }, cb) {
       const by = { least: byLeast, recent: (a, b) => last(b).localeCompare(last(a)), most: (a, b) => stats(b).total - stats(a).total,
         close: (a, b) => (left(a) - left(b) || 0) || byLeast(a, b), shuffle: (a, b) => shuffle.get(a.id) - shuffle.get(b.id) }[sort] || byLeast;
       const snoozed = i => (i.snooze || '') > on;
-      items.sort((a, b) => snoozed(a) - snoozed(b) || by(a, b) || a.name.localeCompare(b.name));
+      // On top: the one worn most recently (often the same shoes or undershirt again), then what's been worn with the
+      // pieces already in this outfit, most often first (pick a work shirt, then the ties worn with it come up first)
+      const mates = withIds.map(itemById).filter(m => m && !typeById(m.typeId)?.noPairs);
+      const together = new Map(items.map(i => [i.id, typeById(i.typeId)?.noPairs ? 0 : mates.reduce((n, m) => n + pairCount(i.id, m.id, skipId), 0)]));
+      const lastId = items.filter(i => !snoozed(i) && last(i)).sort((a, b) => last(b).localeCompare(last(a)))[0]?.id;
+      const rank = i => i.id === lastId ? 0 : together.get(i.id) ? 1 : 2;
+      items.sort((a, b) => snoozed(a) - snoozed(b) || rank(a) - rank(b) || (together.get(b.id) - together.get(a.id)) || by(a, b) || a.name.localeCompare(b.name));
+      const withTxt = i => { const n = together.get(i.id); if (!n) return ''; const names = mates.filter(m => pairCount(i.id, m.id, skipId)).map(m => m.name);
+        return `<div class="meta pkwith">Worn with ${esc(names.join(' + '))}: ${n}×</div>`; };
       $('#pkGrid', sh).innerHTML = items.map(i => {
         const fs = fitSummary(i.id), l = left(i);
-        const card = itemCard(i, `<div class="meta">Last worn ${stats(i).last ? prettyDate(stats(i).last) : 'never'}</div>${l !== Infinity && stats(i).status === 'active' ? `<div class="meta">${l <= 1 ? 'Last wear before it rests' : `${l} wears till it rests`}</div>` : ''}${fs ? `<div class="meta">Fit: ${esc(fitLabel(fs.last.r))}</div>` : ''}`);
+        const card = itemCard(i, `${i.id === lastId ? '<div class="meta pkwith">↺ Worn most recently</div>' : ''}${withTxt(i)}<div class="meta">Last worn ${stats(i).last ? prettyDate(stats(i).last) : 'never'}</div>${l !== Infinity && stats(i).status === 'active' ? `<div class="meta">${l <= 1 ? 'Last wear before it rests' : `${l} wears till it rests`}</div>` : ''}${fs ? `<div class="meta">Fit: ${esc(fitLabel(fs.last.r))}</div>` : ''}`);
         return `<div class="pkcell ${snoozed(i) ? 'snoozed' : ''}">${card}<button class="notnow" data-snooze="${i.id}" type="button">${snoozed(i) ? `Not now till ${esc(prettyDate(i.snooze).replace(/, \d{4}$/, ''))} · undo` : 'Not now'}</button></div>`;
       }).join('') || `<div class="empty">No ${showAll ? '' : 'available '}items${typeFilter ? ' of this type' : ''} yet.</div>`;
       $$('[data-item]', sh).forEach(b => b.onclick = () => { closeModal(); cb(b.dataset.item); });
