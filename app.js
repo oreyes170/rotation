@@ -1,7 +1,7 @@
 /* Rotation — offline wardrobe and wear tracker. All data lives in this browser (IndexedDB),
    with optional backup to the user's own Google Drive. */
 'use strict';
-const VERSION = 72; // shown in the header; bump with CACHE in sw.js
+const VERSION = 73; // shown in the header; bump with CACHE in sw.js
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -735,14 +735,13 @@ function pick({ typeId, title, current, date, withIds = [], skipId = null }, cb)
   const shuffle = new Map(S.items.map(i => [i.id, Math.random()])), on = date || today();
   openModal(`${head(title)}
     ${typeId ? '' : `<div class="chips" id="pkChips"></div>`}
-    <input type="search" id="pkQ" placeholder="Search name, brand, tag" enterkeyhint="go">
+    <div class="row pksearch"><input type="search" id="pkQ" placeholder="Search name, brand, tag" enterkeyhint="go"><button class="ghost" data-a="new" type="button">＋ New</button></div>
     <div class="row pkopts">
       <select id="pkSort" aria-label="Sort">${PICK_SORTS.map(([v, l]) => `<option value="${v}" ${sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${S.locations.length ? `<select id="pkLoc" aria-label="Dressing at"><option value="">Anywhere</option>${S.locations.map(l => `<option value="${l.id}" ${loc === l.id ? 'selected' : ''}>At ${esc(l.name)}</option>`).join('')}</select>` : ''}
     </div>
-    <label class="check" style="margin:8px 0 8px"><input type="checkbox" id="pkAll"> Show resting and retired items</label>
-    <div class="grid" id="pkGrid"></div>
-    <div class="row end">${current ? '<button class="ghost" data-a="none" type="button">Clear slot</button>' : ''}<button class="ghost" data-a="new" type="button">＋ New item</button></div>`, sh => {
+    <div class="spread" style="margin:8px 0"><label class="check" style="margin:0"><input type="checkbox" id="pkAll"> Show resting and retired items</label>${current ? '<button class="ghost" data-a="none" type="button" style="padding:5px 12px;flex:none">Clear slot</button>' : ''}</div>
+    <div class="grid" id="pkGrid"></div>`, sh => {
     const drawChips = () => {
       const c = $('#pkChips', sh); if (!c) return;
       c.innerHTML = [`<button class="chip ${!typeFilter ? 'on' : ''}" data-t="" type="button">All</button>`, ...S.types.map(t => `<button class="chip ${typeFilter === t.id ? 'on' : ''}" data-t="${t.id}" type="button">${esc(t.name)}</button>`)].join('');
@@ -772,7 +771,7 @@ function pick({ typeId, title, current, date, withIds = [], skipId = null }, cb)
         const fs = fitSummary(i.id), l = left(i);
         const card = itemCard(i, `${i.id === lastId ? '<div class="meta pkwith">↺ Worn most recently</div>' : ''}${withTxt(i)}<div class="meta">Last worn ${stats(i).last ? prettyDate(stats(i).last) : 'never'}</div>${l !== Infinity && stats(i).status === 'active' ? `<div class="meta">${l <= 1 ? 'Last wear before it rests' : `${l} wears till it rests`}</div>` : ''}${fs ? `<div class="meta">Fit: ${esc(fitLabel(fs.last.r))}</div>` : ''}`);
         return `<div class="pkcell ${snoozed(i) ? 'snoozed' : ''}">${card}<button class="notnow" data-snooze="${i.id}" type="button">${snoozed(i) ? `Not now till ${esc(prettyDate(i.snooze).replace(/, \d{4}$/, ''))} · undo` : 'Not now'}</button></div>`;
-      }).join('') || `<div class="empty">No ${showAll ? '' : 'available '}items${typeFilter ? ' of this type' : ''} yet.</div>`;
+      }).join('') || `<div class="empty" style="grid-column:1/-1">${q ? `Nothing matches. Tap ＋ New to add “${esc($('#pkQ', sh).value.trim())}”.` : `No ${showAll ? '' : 'available '}items${typeFilter ? ' of this type' : ''} yet.`}</div>`;
       $$('[data-item]', sh).forEach(b => b.onclick = () => { closeModal(); cb(b.dataset.item); });
       // "Not now": to the end of the picker for a week (tap again to undo)
       $$('[data-snooze]', sh).forEach(b => b.onclick = async () => {
@@ -788,7 +787,9 @@ function pick({ typeId, title, current, date, withIds = [], skipId = null }, cb)
     // same setting as "Dressing at" on the Log screen, so the two stay in step
     const pl = $('#pkLoc', sh); if (pl) pl.onchange = async e => { loc = S.settings.logLocation = e.target.value; const ll = $('#logLoc'); if (ll) ll.value = loc; await save(); draw(); };
     const none = $('[data-a=none]', sh); if (none) none.onclick = () => { closeModal(); cb(null); };
-    $('[data-a=new]', sh).onclick = () => openEditor(null, { typeId: typeFilter, onSave: id => cb(id) });
+    // New sits next to the search box; whatever was typed there becomes the new item's name
+    $('[data-a=new]', sh).onclick = () => { const typed = $('#pkQ', sh).value.trim(); const ed = openEditor(null, { typeId: typeFilter, onSave: id => cb(id) });
+      const n = $('#fName'); if (typed && n && !n.value) { n.value = typed; n.dispatchEvent(new Event('input', { bubbles: true })); } };
     drawChips(); draw();
   }, { top: true });
 }

@@ -585,6 +585,9 @@ code{background:var(--surface2);padding:1px 5px;border-radius:5px;font-size:12px
 [data-theme="ocarina"] input[type=checkbox]{accent-color:#f2c230}
 
 /* item picker: sort + place menus, "Not now" under each card */
+.pksearch{gap:8px;flex-wrap:nowrap}
+.pksearch input{flex:1;min-width:0}
+.pksearch button{flex:none;padding:9px 14px}
 .pkopts{gap:8px;margin-top:8px}
 .pkopts select{flex:1;min-width:0}
 .pkcell{display:flex;flex-direction:column;gap:4px;min-width:0}
