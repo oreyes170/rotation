@@ -1,7 +1,7 @@
 /* Rotation — offline wardrobe and wear tracker. All data lives in this browser (IndexedDB),
    with optional backup to the user's own Google Drive. */
 'use strict';
-const VERSION = 74; // shown in the header; bump with CACHE in sw.js
+const VERSION = 75; // shown in the header; bump with CACHE in sw.js
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -1855,6 +1855,11 @@ function wrThumb(it, size = '100%', h = '100%', font = 40) {
   const c = phColours(it) || { bg: 'rgba(255,255,255,.16)', fg: '#fff' };
   return `<div class="wr-ph" style="width:${size};height:${h};background:${c.bg};color:${c.fg};font-size:${font}px">${esc(initials(it.name))}</div>`;
 }
+/* a grid of item tiles for a card: up to 24, the last one "+N" when there are more; tighter columns as it grows */
+function wrGrid(list) {
+  const max = 24, shown = list.length > max ? list.slice(0, max - 1) : list, cols = list.length <= 8 ? 4 : list.length <= 15 ? 5 : 6;
+  return `<div class="wr-strip" style="grid-template-columns:repeat(${cols},1fr)">${shown.map(i => wrThumb(i, '100%', '100%', cols > 4 ? 12 : 14)).join('')}${list.length > max ? `<div class="wr-ph wr-more">+${list.length - shown.length}</div>` : ''}</div>`;
+}
 function openWrapped(year) {
   const W = wrappedData(year), mon = i => new Date(2000, i, 1).toLocaleDateString(undefined, { month: 'long' });
   const cards = [];
@@ -1893,11 +1898,11 @@ function openWrapped(year) {
     if (W.bought.length) card('linear-gradient(170deg,#5a1a4a,#a83a82 60%,#ffb0e0 140%)', `<div class="wr-k">Fresh in the closet</div>
       <div class="wr-huge">${W.bought.length}</div><div class="wr-mid">new piece${W.bought.length === 1 ? '' : 's'} this year</div>
       <div class="wr-stats"><div><b>${money(W.spent).replace('.00', '')}</b><span>spent</span></div><div><b>${money(W.saved).replace('.00', '')}</b><span>saved on sales</span></div></div>
-      <div class="wr-strip">${W.bought.slice(0, 8).map(i => wrThumb(i, '100%', '100%', 14)).join('')}</div>`);
+      ${wrGrid(W.bought)}`);
     // 7. ghosts
     if (W.ghosts.length) card('linear-gradient(170deg,#2a2d36,#4a4f5e 60%,#a9b0c4 140%)', `<div class="wr-k">Closet ghosts 👻</div>
       <div class="wr-huge">${W.ghosts.length}</div><div class="wr-mid">piece${W.ghosts.length === 1 ? '' : 's'} you own but didn't wear</div>
-      <div class="wr-strip">${W.ghosts.slice(0, 8).map(i => wrThumb(i, '100%', '100%', 14)).join('')}</div><p class="wr-s">Maybe next year?</p>
+      ${wrGrid(W.ghosts)}<p class="wr-s">Maybe next year?</p>
       <button class="wr-btn" data-wr="ghosts" type="button">See them in Closet</button>`);
     // 8. comeback
     if (W.comeback && W.comeback.gap >= 14) card('linear-gradient(170deg,#4a2c0a,#b0661a 60%,#ffd28a 140%)', `<div class="wr-k">The comeback</div>
