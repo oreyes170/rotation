@@ -1,7 +1,7 @@
 /* Rotation — offline wardrobe and wear tracker. All data lives in this browser (IndexedDB),
    with optional backup to the user's own Google Drive. */
 'use strict';
-const VERSION = 73; // shown in the header; bump with CACHE in sw.js
+const VERSION = 74; // shown in the header; bump with CACHE in sw.js
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -643,6 +643,8 @@ function renderLog() {
       ${S.locations.length ? `<label class="recent small muted" style="display:flex;gap:6px;align-items:center">Dressing at <select id="logLoc" style="width:auto;padding:5px 8px"><option value="">Anywhere</option>${S.locations.map(l => `<option value="${l.id}" ${l.id === S.settings.logLocation ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>` : ''}</div>
     <section class="card daycover">${photoThumb(dayCoverSrc(d))}<div class="grow"><div class="label">Day cover</div><div class="muted small">${esc(coverLabel(d))}</div></div>
       <button class="ghost" data-a="cover" type="button">Change</button></section>
+    ${(() => { const t = today(), y = t.slice(5, 7) === '12' ? t.slice(0, 4) : t.slice(5, 7) === '01' ? String(+t.slice(0, 4) - 1) : null;
+      return y && d === t && wrappedYears().includes(y) ? `<button class="wr-banner" data-a="wrapped" data-y="${y}" type="button">✨ Your ${y} in clothes is ready <span>See it →</span></button>` : ''; })()}
     ${overdue.length && d === today() ? `<section class="card spread" style="margin-top:12px"><span class="small">${overdue.length} past plan${overdue.length > 1 ? 's' : ''} not marked as worn yet</span><button class="ghost" data-a="overdue" type="button">Review</button></section>` : ''}
     ${planE.length ? `<h2>Planned</h2>${planE.map(e => `<section class="card entry plan"><div class="spread"><div class="label">${esc(S.templates.find(t => t.id === e.templateId)?.name || 'Outfit')} <span class="muted small">· planned</span></div>
         <div class="row">${future ? '' : `<button class="primary" data-wore="${e.id}" type="button">Wore it</button>`}<button class="ghost" data-edit="${e.id}" type="button">Edit</button><button class="danger" data-del="${e.id}" type="button">Delete</button></div></div>
@@ -662,6 +664,7 @@ function renderLog() {
   saveDock(chosen.length ? { label: d === today() ? 'Today' : prettyDate(d).replace(/, \d{4}$/, ''), count: chosen.length, editing: !!dr.editingId,
     button: dr.editingId ? 'Save changes' : future ? 'Save plan' : 'Save outfit' } : null);
   const v = view();
+  const wb = $('[data-a=wrapped]', v); if (wb) wb.onclick = () => openWrapped(wb.dataset.y);
   const setDate = nd => { logState.date = nd; if (!logState.draft.editingId) logState.draft = newDraft(logState.draft.templateId); renderLog(); };
   $('#logDate', v).onchange = e => e.target.value && setDate(e.target.value);
   $('[data-a=prev]', v).onclick = () => setDate(addDays(d, -1));
@@ -1326,6 +1329,7 @@ function renderSettings() {
   const used = id => S.items.filter(i => i.typeId === id).length;
   const st = S.settings;
   view().innerHTML = `
+    ${wrappedYears().length ? `<h2>Year in review</h2><section class="card"><div class="row">${wrappedYears().map(y => `<button class="ghost" data-wy="${y}" type="button">✨ ${y}</button>`).join('')}</div></section>` : ''}
     <h2>Look</h2>
     <section class="card"><label class="field"><span>Theme</span><select id="sTheme">${[['auto', 'Match phone (light or dark)'], ['light', 'Light'], ['dark', 'Dark'], ['oled', 'True black (OLED)'], ['brown', 'Chocolate'], ['ipod', 'Click Wheel'], ['aqua', 'Aqua'], ['luna', 'Luna'], ['blades', 'Blades'], ['channels', 'Channels'], ['ocarina', 'Ocarina'], ['sunset', 'Sunset Coast'], ['aero', 'Aero'], ['w98', 'Retro 98']].map(([v, l]) => `<option value="${v}" ${(st.theme || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field" style="margin-top:12px"><span>Items per row (phone)</span><select id="sCols">${[2, 3].map(n => `<option value="${n}" ${(st.cols || 3) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -1415,6 +1419,7 @@ function renderSettings() {
     </section>`;
   const v = view();
   // types
+  $$('[data-wy]', v).forEach(b => b.onclick = () => openWrapped(b.dataset.wy));
   $$('[data-type]', v).forEach(row => {
     const t = typeById(row.dataset.type);
     $$('input', row).forEach(inp => inp.onchange = async () => {
@@ -1776,6 +1781,180 @@ function renderSync(label) {
   if (!st.clientId) { b.textContent = navigator.onLine ? 'On this device' : 'Offline'; return; }
   if (st.lastBackup >= st.lastChange) { b.textContent = 'Backed up'; b.classList.add('done'); }
   else { b.textContent = Drive.ok() ? 'Backup pending' : 'Not backed up'; b.classList.add('pending'); }
+}
+
+/* ================= YEAR IN REVIEW ("Wrapped") =================
+   A full-screen story of the year, one stat per card. Counts only tracked wears (worn(), counts()): no plans, no
+   "don't count" days, no estimated past wears. Cards with nothing to show are skipped. Each card has its own colours. */
+function wrappedYears() {
+  return [...new Set(worn().map(e => e.date.slice(0, 4)))].filter(y => y <= today().slice(0, 4)).sort().reverse();
+}
+function wrappedData(year) {
+  const from = `${year}-01-01`, to = `${year}-12-31` < today() ? `${year}-12-31` : today();
+  const inY = d => d >= from && d <= to;
+  const ents = worn().filter(e => inY(e.date));
+  // wears: one per item per day
+  const wd = new Map();   // itemId -> sorted dates this year
+  for (const e of ents) for (const id of e.itemIds) if (counts(e, id) && itemById(id)) { if (!wd.has(id)) wd.set(id, new Set()); wd.get(id).add(e.date); }
+  for (const [k, s] of wd) wd.set(k, [...s].sort());
+  const n = id => wd.get(id)?.length || 0;
+  const days = [...new Set(ents.map(e => e.date))].sort();
+  const totalWears = [...wd.values()].reduce((a, s) => a + s.length, 0);
+  // streak of days in a row with an outfit
+  let best = 0, run = 0, prev = null, bestEnd = null;
+  for (const d of days) { run = prev && addDays(prev, 1) === d ? run + 1 : 1; if (run > best) { best = run; bestEnd = d; } prev = d; }
+  const byWears = [...wd.keys()].map(itemById).sort((a, b) => n(b.id) - n(a.id) || a.name.localeCompare(b.name));
+  // rest cycles this item started this year (from the wear limit)
+  const restsIn = it => { const lim = limitOf(it); if (!lim) return 0; const N = num(lim.wears), M = num(lim.restMonths) || 0; let c = 0, until = null, k = 0;
+    for (const d of wearDates(it.id)) { if (until && d >= until) { until = null; c = 0; } if (until) continue; c++; if (c >= N) { until = addMonths(d, M); if (inY(d)) k++; } } return k; };
+  // top 5 per type group, busiest groups first
+  const groups = new Map();
+  for (const it of byWears) { const g = groupKey(it.typeId); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(it); }
+  const tops = [...groups].map(([g, list]) => ({ name: groupName(g), list: list.slice(0, 5), wears: list.reduce((a, i) => a + n(i.id), 0) }))
+    .filter(g => g.list.length >= 2).sort((a, b) => b.wears - a.wears).slice(0, 4);
+  // most-worn pair (types left out of "worn together" are left out here too)
+  const pairs = new Map();
+  for (const e of ents) { const ids = [...new Set(e.itemIds)].filter(id => counts(e, id) && itemById(id) && !typeById(itemById(id).typeId)?.noPairs).sort();
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) { const k = ids[i] + '|' + ids[j]; if (!pairs.has(k)) pairs.set(k, new Set()); pairs.get(k).add(e.date); } }
+  const topPair = [...pairs].map(([k, s]) => ({ ids: k.split('|'), n: s.size, last: [...s].sort().pop() })).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last))[0];
+  // value
+  const priced = byWears.filter(i => effPrice(i) != null && effPrice(i) > 0).map(i => ({ it: i, cpw: stats(i).cpw })).filter(x => x.cpw != null);
+  const bestValue = [...priced].sort((a, b) => a.cpw - b.cpw)[0];
+  const owned = S.items.filter(i => !i.retired);
+  const payingOff = owned.filter(i => effPrice(i) > 0).map(i => ({ it: i, cpw: stats(i).cpw ?? effPrice(i), w: stats(i).total })).sort((a, b) => b.cpw - a.cpw)[0];
+  // bought this year
+  const bought = S.items.filter(i => (i.purchaseDate || '').startsWith(year));
+  const spent = bought.reduce((a, i) => a + (effPrice(i) || 0), 0);
+  const saved = bought.reduce((a, i) => { const f = num(i.fullPrice), p = effPrice(i); return a + (f != null && p != null && f > p ? f - p : 0); }, 0);
+  // owned (by the end of the year) but not worn
+  const yEnd = new Date(+year + 1, 0, 1).getTime();
+  const ghosts = owned.filter(i => !n(i.id) && (i.created || 0) < yEnd && (!i.purchaseDate || i.purchaseDate <= to));
+  // comeback: longest gap before a wear this year
+  let comeback = null;
+  for (const it of byWears) { const all = wearDates(it.id); for (let k = 1; k < all.length; k++) if (inY(all[k])) { const gap = Math.round((parseD(all[k]) - parseD(all[k - 1])) / 864e5); if (!comeback || gap > comeback.gap) comeback = { it, gap, from: all[k - 1], to: all[k] }; } }
+  // rotation star
+  const rests = byWears.map(it => ({ it, k: restsIn(it) })).filter(x => x.k).sort((a, b) => b.k - a.k);
+  // colours, brands, countries, tags: weighted by wears
+  const tally = (fn) => { const m = new Map(); for (const it of byWears) for (const v of fn(it)) { const key = String(v).trim(); if (key) m.set(key, (m.get(key) || 0) + n(it.id)); } return [...m].sort((a, b) => b[1] - a[1]); };
+  const colours = tally(i => (i.colors || []).slice(0, 2)).filter(([c]) => colourRGB(c)).slice(0, 6);
+  const brands = tally(i => brandsOf(i).slice(0, 1)).slice(0, 5);
+  const countries = tally(i => madeOf(i));
+  const tags = tally(i => i.tags || []).slice(0, 6);
+  // months
+  const months = Array(12).fill(0); for (const d of days) months[+d.slice(5, 7) - 1]++;
+  const busiest = months.indexOf(Math.max(...months));
+  return { year, from, to, first: days[0], days, ents, totalWears, pieces: wd.size, best, bestEnd, byWears, n, restsIn, tops, topPair, bestValue, payingOff,
+    bought, spent, saved, ghosts, comeback, rests, colours, brands, countries, tags, months, busiest };
+}
+const WR_TITLES = [[/concert|tour|music|band|emo|rock|merch/, 'Concert Archivist'], [/nintendo|sega|pok[eé]mon|mario|zelda|n64|game/, 'Player One'],
+  [/movie|film|spielberg|broadway|tv|comedy|snl/, 'Pop Culture Curator'], [/knicks|yankees|soccer|sports|jersey|fifa|baseball/, 'Front Row Fan'],
+  [/japan|uniqlo|art/, 'Collab Collector'], [/politic/, 'Walking Billboard']];
+function wrThumb(it, size = '100%', h = '100%', font = 40) {
+  if (!it) return '';
+  if (it.photo) return `<div class="wr-ph" style="width:${size};height:${h}"><img src="${it.photo}" alt=""></div>`;
+  const c = phColours(it) || { bg: 'rgba(255,255,255,.16)', fg: '#fff' };
+  return `<div class="wr-ph" style="width:${size};height:${h};background:${c.bg};color:${c.fg};font-size:${font}px">${esc(initials(it.name))}</div>`;
+}
+function openWrapped(year) {
+  const W = wrappedData(year), mon = i => new Date(2000, i, 1).toLocaleDateString(undefined, { month: 'long' });
+  const cards = [];
+  const card = (bg, html) => cards.push({ bg, html });
+  const partial = W.first && W.first > W.from;
+  const li = (it, k, extra) => `<div class="wr-li"><span class="wr-n">${k}</span>${wrThumb(it, '34px', '34px', 12)}<span class="wr-nm">${esc(it.name)}</span><span class="wr-w">${extra}</span></div>`;
+  if (!W.days.length) card('linear-gradient(160deg,#1f2a44,#3a2f6b)', `<div class="wr-k">Your ${year} in clothes</div><div class="wr-big">Nothing logged yet</div><p class="wr-s">Log a few outfits and come back.</p>`);
+  else {
+    // 1. numbers
+    card('linear-gradient(160deg,#1f2a44 0%,#3a2f6b 55%,#c8572b 130%)', `
+      <div class="wr-k">${partial ? `Since you started tracking in ${mon(+W.first.slice(5, 7) - 1)}…` : `Your ${year} in clothes`}</div>
+      <div class="wr-huge">${W.ents.length}</div><div class="wr-mid">outfit${W.ents.length === 1 ? '' : 's'} logged</div>
+      <div class="wr-stats"><div><b>${W.days.length}</b><span>days logged</span></div><div><b>${W.pieces}</b><span>different pieces worn</span></div>
+        <div><b>${W.totalWears}</b><span>total wears</span></div><div><b>${W.best}</b><span>day best streak</span></div></div>
+      <div class="wr-s wr-hint">Tap to keep going →</div>`);
+    // 2. #1
+    const top = W.byWears[0];
+    if (top) card('linear-gradient(170deg,#c8253a 0%,#7a1426 70%,#3a0a14 100%)', `
+      <div class="wr-k">Your most-worn piece</div><div class="wr-hero">${wrThumb(top, '100%', '100%', 72)}</div>
+      <div class="wr-big">${esc(top.name)}</div><div class="wr-mid">worn <b class="wr-x">${W.n(top.id)}×</b></div>
+      <p class="wr-s">${W.restsIn(top) ? `It hit its rest limit ${W.restsIn(top)} time${W.restsIn(top) > 1 ? 's' : ''} and you still came back for it.` : 'Your clear favourite.'}</p>`);
+    // 3. top 5 per type
+    const tg = ['linear-gradient(170deg,#0f3d3a,#146b5c 60%,#5fd3a6 140%)', 'linear-gradient(170deg,#3b1f5c,#6a3aa8 60%,#c7a2ff 140%)', 'linear-gradient(170deg,#4a2a0c,#a2581a 60%,#ffc36b 140%)', 'linear-gradient(170deg,#0d2b4a,#1f5f9c 60%,#86c6ff 140%)'];
+    W.tops.forEach((g, k) => card(tg[k % tg.length], `<div class="wr-k">Top ${esc(g.name.toLowerCase())}</div><div class="wr-big">${k ? 'Your go-to ' + esc(g.name.toLowerCase()) : 'The heavy rotation'}</div>
+      <div class="wr-list">${g.list.map((it, i) => li(it, i + 1, W.n(it.id) + '×')).join('')}</div>`));
+    // 4. power couple
+    if (W.topPair && W.topPair.n > 1) { const [a, b] = W.topPair.ids.map(itemById);
+      card('linear-gradient(170deg,#1c2a5a,#2b4fa8 60%,#9bb9ff 140%)', `<div class="wr-k">Power couple</div><div class="wr-big">Your go-to combo</div>
+        <div class="wr-pair">${wrThumb(a, '100%', '100%', 44)}<div class="wr-plus">+</div>${wrThumb(b, '100%', '100%', 44)}</div>
+        <div class="wr-mid">${esc(a.name)} + ${esc(b.name)}</div><div class="wr-s">together <b>${W.topPair.n}×</b> · last on ${prettyDate(W.topPair.last).replace(/, \d{4}$/, '')}</div>`); }
+    // 5. value
+    if (W.bestValue) card('linear-gradient(170deg,#0e4a2c,#1f8a4c 60%,#9be37a 140%)', `<div class="wr-k">Best value</div><div class="wr-hero sm">${wrThumb(W.bestValue.it, '100%', '100%', 56)}</div>
+      <div class="wr-big">${esc(W.bestValue.it.name)}</div><div class="wr-mid">${money(effPrice(W.bestValue.it))}, now <b class="wr-x">${money(W.bestValue.cpw)}</b> a wear</div>
+      ${W.payingOff && W.payingOff.it.id !== W.bestValue.it.id ? `<div class="wr-sub"><span class="wr-s">Still paying off</span>${li(W.payingOff.it, '', money(W.payingOff.cpw) + '/wear')}</div>` : ''}`);
+    // 6. fresh in the closet
+    if (W.bought.length) card('linear-gradient(170deg,#5a1a4a,#a83a82 60%,#ffb0e0 140%)', `<div class="wr-k">Fresh in the closet</div>
+      <div class="wr-huge">${W.bought.length}</div><div class="wr-mid">new piece${W.bought.length === 1 ? '' : 's'} this year</div>
+      <div class="wr-stats"><div><b>${money(W.spent).replace('.00', '')}</b><span>spent</span></div><div><b>${money(W.saved).replace('.00', '')}</b><span>saved on sales</span></div></div>
+      <div class="wr-strip">${W.bought.slice(0, 8).map(i => wrThumb(i, '100%', '100%', 14)).join('')}</div>`);
+    // 7. ghosts
+    if (W.ghosts.length) card('linear-gradient(170deg,#2a2d36,#4a4f5e 60%,#a9b0c4 140%)', `<div class="wr-k">Closet ghosts 👻</div>
+      <div class="wr-huge">${W.ghosts.length}</div><div class="wr-mid">piece${W.ghosts.length === 1 ? '' : 's'} you own but didn't wear</div>
+      <div class="wr-strip">${W.ghosts.slice(0, 8).map(i => wrThumb(i, '100%', '100%', 14)).join('')}</div><p class="wr-s">Maybe next year?</p>
+      <button class="wr-btn" data-wr="ghosts" type="button">See them in Closet</button>`);
+    // 8. comeback
+    if (W.comeback && W.comeback.gap >= 14) card('linear-gradient(170deg,#4a2c0a,#b0661a 60%,#ffd28a 140%)', `<div class="wr-k">The comeback</div>
+      <div class="wr-hero sm">${wrThumb(W.comeback.it, '100%', '100%', 56)}</div><div class="wr-big">${esc(W.comeback.it.name)}</div>
+      <div class="wr-mid"><b class="wr-x">${W.comeback.gap}</b> days between wears</div><p class="wr-s">${prettyDate(W.comeback.from)} → ${prettyDate(W.comeback.to)}</p>`);
+    // 9. rotation star
+    if (W.rests.length) { const tot = W.rests.reduce((a, r) => a + r.k, 0);
+      card('linear-gradient(170deg,#123a5a,#1f78a8 60%,#7fe0ff 140%)', `<div class="wr-k">Rotation star</div><div class="wr-hero sm">${wrThumb(W.rests[0].it, '100%', '100%', 56)}</div>
+        <div class="wr-big">${esc(W.rests[0].it.name)}</div><div class="wr-mid">went to rest <b class="wr-x">${W.rests[0].k}×</b></div>
+        <p class="wr-s">Across the closet, ${tot} piece${tot === 1 ? '' : 's'} finished a full cycle and took a rest.</p>`); }
+    // 10. colours
+    if (W.colours.length) { const sum = W.colours.reduce((a, c) => a + c[1], 0);
+      card('linear-gradient(170deg,#1a1a1f,#33333d 70%,#5a5a6a 140%)', `<div class="wr-k">Your colours</div><div class="wr-big">What you reached for</div>
+        <div class="wr-sw">${W.colours.map(([c, v]) => `<div style="flex:${v};background:rgb(${colourRGB(c).join(',')})"></div>`).join('')}</div>
+        <div class="wr-legend">${W.colours.map(([c, v]) => `<span><i style="background:rgb(${colourRGB(c).join(',')})"></i>${esc(c)} ${Math.round(v / sum * 100)}%</span>`).join('')}</div>`); }
+    // 11. brands + made in
+    if (W.brands.length || W.countries.length) card('linear-gradient(170deg,#3a1414,#8a2a2a 60%,#ff9a8a 140%)', `<div class="wr-k">Brands and made in</div>
+      ${W.brands.length ? `<div class="wr-big">${esc(W.brands[0][0])}</div><div class="wr-mid">was your top brand</div>
+      <div class="wr-list">${W.brands.map(([b, v], i) => `<div class="wr-li"><span class="wr-n">${i + 1}</span><span class="wr-nm">${esc(b)}</span><span class="wr-w">${v} wears</span></div>`).join('')}</div>` : ''}
+      ${W.countries.length ? `<p class="wr-s" style="margin-top:14px">Your clothes came from <b>${W.countries.length}</b> countr${W.countries.length === 1 ? 'y' : 'ies'}: ${esc(W.countries.slice(0, 6).map(c => c[0]).join(', '))}${W.countries.length > 6 ? '…' : ''}</p>` : ''}`);
+    // 12. tags
+    if (W.tags.length) { const words = W.tags.map(t => t[0].toLowerCase()).join(' '), t = WR_TITLES.find(([re]) => re.test(words));
+      card('linear-gradient(170deg,#2a0f4a,#6a1fa8 60%,#ff7ad9 140%)', `<div class="wr-k">Your style, in tags</div>
+        <div class="wr-huge sm">${esc(t ? t[1] : 'The ' + W.tags[0][0].replace(/\b\w/g, c => c.toUpperCase()) + ' Collector')}</div>
+        <div class="wr-tags">${W.tags.map(([g, v]) => `<span>${esc(g)} <b>${v}</b></span>`).join('')}</div>`); }
+    // 13. busiest month + heatmap
+    const set = new Set(W.days);
+    card('linear-gradient(170deg,#0f2a1f,#1f5a3f 60%,#7fd6a8 140%)', `<div class="wr-k">Busiest month</div><div class="wr-big">${mon(W.busiest)}</div>
+      <div class="wr-mid">${W.months[W.busiest]} day${W.months[W.busiest] === 1 ? '' : 's'} logged</div>
+      <div class="wr-heat">${W.months.map((_, m) => { const dim = new Date(+year, m + 1, 0).getDate();
+        return `<div class="wr-hm"><span>${mon(m).slice(0, 1)}</span>${Array.from({ length: dim }, (_, d) => `<i class="${set.has(`${year}-${String(m + 1).padStart(2, '0')}-${String(d + 1).padStart(2, '0')}`) ? 'on' : ''}"></i>`).join('')}</div>`; }).join('')}</div>`);
+    // 14. streak
+    card('linear-gradient(170deg,#4a0f1f,#a81f4a 60%,#ff8a6b 140%)', `<div class="wr-k">Longest streak</div><div class="wr-huge">${W.best}</div>
+      <div class="wr-mid">day${W.best === 1 ? '' : 's'} in a row with an outfit logged</div>${W.bestEnd ? `<p class="wr-s">Ending ${prettyDate(W.bestEnd)}</p>` : ''}`);
+    // outro
+    card('linear-gradient(160deg,#1f2a44 0%,#3a2f6b 55%,#c8572b 130%)', `<div class="wr-k">That's a wrap</div><div class="wr-huge sm">See you in ${+year + 1}</div>
+      <p class="wr-s">${W.pieces} pieces, ${W.totalWears} wears, ${W.days.length} days. Keep the rotation going.</p><button class="wr-btn" data-wr="close" type="button">Done</button>`);
+  }
+  let at = 0;
+  const el = document.createElement('div'); el.id = 'wrapped'; document.body.appendChild(el);
+  const close = () => { el.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); };
+  const show = () => {
+    el.style.background = cards[at].bg;
+    el.innerHTML = `<div class="wr-bars">${cards.map((_, i) => `<i class="${i <= at ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="wr-top"><span>ROTATION ${year}</span><button class="wr-x-btn" data-wr="close" type="button" aria-label="Close">✕</button></div>
+      <div class="wr-card">${cards[at].html}</div>`;
+    $$('[data-wr=close]', el).forEach(b => b.onclick = e => { e.stopPropagation(); close(); });
+    const g = $('[data-wr=ghosts]', el); if (g) g.onclick = e => { e.stopPropagation(); close(); Object.assign(closet, { chip: 'all', status: 'owned', q: '', loc: '', photo: '', fit: '', sort: 'least' }); go('closet'); };
+  };
+  const step = d => { const n = at + d; if (n < 0) return; if (n >= cards.length) return close(); at = n; show(); };
+  // tap the right two-thirds for next, the left third for back; swipe works too
+  el.onclick = e => { if (e.target.closest('button')) return; step(e.clientX < innerWidth / 3 ? -1 : 1); };
+  let sx = null; el.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
+  el.addEventListener('touchend', e => { if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; sx = null; if (Math.abs(dx) > 60) { e.preventDefault(); step(dx < 0 ? 1 : -1); } });
+  document.addEventListener('keydown', key);
+  show();
 }
 
 /* ---------- theme ---------- */
